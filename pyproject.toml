@@ -1,0 +1,17 @@
+[project]
+name = "uav-small-object-pipeline"
+version = "0.1.0"
+description = "Data-centric CV pipeline for UAV small-object detection: VisDrone audit, synthetic data generation, YOLO11n training, and ONNX INT8 quantization"
+readme = "README.md"
+requires-python = ">=3.11,<3.13"
+dependencies = [
+    "matplotlib>=3.9.0",
+    "numpy>=1.26.0,<2.3.0",
+    "onnx>=1.16.0",
+    "onnxruntime>=1.19.0",
+    "opencv-python>=4.10.0",
+    "pyyaml>=6.0.2",
+    "scipy>=1.13.0",
+    "tqdm>=4.66.0",
+    "ultralytics>=8.3.0",
+]

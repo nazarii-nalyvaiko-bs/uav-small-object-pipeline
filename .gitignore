@@ -1,0 +1,16 @@
+.venv/
+__pycache__/
+*.pyc
+.DS_Store
+
+# Data & model artifacts (never commit)
+data/
+runs/
+*.pt
+*.onnx
+*.onnx.data
+*.zip
+
+# Auto-generated local YAML configs & internal sprint tracker
+configs/visdrone_*.yaml
+SPRINT_PLAN.md
