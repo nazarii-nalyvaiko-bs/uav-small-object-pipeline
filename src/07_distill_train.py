@@ -38,8 +38,13 @@ from ultralytics.utils.loss import v8DetectionLoss
 ROOT = Path(__file__).resolve().parents[1]
 
 
-class CWDAndLogitDistillLoss(nn.Module):
-    """Wraps Ultralytics v8DetectionLoss with CWD feature KD + foreground logit KD."""
+class CWDAndLogitDistillLoss:
+    """Wraps Ultralytics v8DetectionLoss with CWD feature KD + foreground logit KD.
+
+    Plain Python class (like v8DetectionLoss) so teacher & adapters are NOT
+    registered as submodules of student (preventing teacher leakage into ModelEMA
+    or exported best.pt, and preventing duplicate optimizer param groups).
+    """
 
     def __init__(
         self,
@@ -52,7 +57,6 @@ class CWDAndLogitDistillLoss(nn.Module):
         fg_thresh: float = 0.10,
         level_weights: tuple[float, float, float] = (0.50, 0.30, 0.20),
     ):
-        super().__init__()
         self.base_loss = v8DetectionLoss(student_model)
         self.teacher = teacher_model
         self.teacher.eval()
@@ -156,7 +160,9 @@ def make_distill_trainer(teacher_path: str, cwd_weight: float, logit_weight: flo
     class DistillDetectionTrainer(DetectionTrainer):
         def get_model(self, cfg=None, weights=None, verbose=True):
             student = super().get_model(cfg=cfg, weights=weights, verbose=verbose)
-            teacher = YOLO(teacher_path).model
+            student.args = self.args
+            student = student.to(self.device)
+            teacher = YOLO(teacher_path).model.to(self.device)
             student.criterion = CWDAndLogitDistillLoss(
                 student_model=student,
                 teacher_model=teacher,
@@ -172,7 +178,8 @@ def make_distill_trainer(teacher_path: str, cwd_weight: float, logit_weight: flo
             # Add 1x1 CWD adapter parameters so they optimize jointly with student weights
             crit = getattr(model, "criterion", None)
             if crit is not None and hasattr(crit, "adapters"):
-                optimizer.add_param_group({"params": list(crit.adapters.parameters()), "weight_decay": 0.0})
+                actual_lr = optimizer.param_groups[0]["lr"]
+                optimizer.add_param_group({"params": list(crit.adapters.parameters()), "weight_decay": 0.0, "lr": actual_lr})
             return optimizer
 
     return DistillDetectionTrainer

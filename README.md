@@ -1,9 +1,11 @@
 # UAV Small-Object Detection: Data-Centric CV Pipeline & Edge INT8 Quantization
 
-> **Engineering question:** How much can we improve small-object UAV vehicle detection (`<32 px`, `VisDrone2019-DET`) **without increasing model size (`YOLO11n`, 2.6M params, 5.28 MB)** — purely through dataset auditing, cleaning, and train-only synthetic data — and what is the real accuracy/latency tradeoff when quantized to `ONNX INT8` for edge CPU deployment?
+> **Engineering question:** How much can we improve small-object UAV vehicle detection (`<32 px`, `VisDrone2019-DET`) **without increasing model size (`YOLO11n`, 2.6M params, 5.28 MB)** via dataset auditing, cleaning, train-only synthetic data, and `YOLO11s -> YOLO11n` Channel-Wise Knowledge Distillation, and what is the real accuracy/latency tradeoff across `ONNX INT8` and a standalone **C++17 ONNX Runtime** edge engine?
 
-<!-- Optional: add 3-min video walkthrough link here before publishing -->
-<!-- **3-min Technical Walkthrough:** [Watch on YouTube / Loom](LINK) -->
+Part of a 3-repository airborne UAV autonomy stack:
+1. **Perception & Edge Deployment:** `uav-small-object-pipeline` *(this repository, see also [`MODEL_CARD.md`](MODEL_CARD.md))*
+2. **Terminal Target Tracking:** [`uav-last-mile-tracking`](https://github.com/nazarii-nalyvaiko-bs/uav-last-mile-tracking) (8-state Kalman + Two-Stage ByteTrack + Fourier MOSSE FFT + PSR gating on real `VisDrone2019-MOT`)
+3. **GPS-Denied Navigation & EKF3 V&V:** [`uav-gps-denied-vo-ekf`](https://github.com/nazarii-nalyvaiko-bs/uav-gps-denied-vo-ekf) (Optical-Flow VO + 9-state ES-EKF + ArduPilot `.BIN` diagnostics)
 
 ---
 
@@ -11,22 +13,28 @@
 
 All training runs (`v0`, `v1`, `v2`) start from the exact same `yolo11n.pt` weights with identical hyperparameters (`40 epochs`, `imgsz=1024`, `batch=32`, `seed=42`, `cos_lr=True`) and are evaluated on the **same untouched `val` split**.
 
-### Data-Centric Iterations (Model Size Fixed at `5.28 MB`)
+### Data-Centric Iterations & Knowledge Distillation (Edge Student Fixed at `5.28 MB`)
 
-| Version | Data Change | `mAP@50` | `mAP@50:95` | `Precision` | `Recall <32px` (unseen seqs) | **`Vehicles <32px` Recall** |
-|---|---|---:|---:|---:|---:|---:|
-| *`zero-shot` (COCO)* | *Pretrained `yolo11n.pt`, no fine-tuning (`car/truck/bus` only)* | *—* | *—* | *—* | *—* | *`0.2230` (`truck: 3.1%`)* |
-| **`v0_raw`** | Naive VisDrone → YOLO conversion | `0.4270` | `0.2528` | `0.5396` | `0.4259` | `0.5807` |
-| **`v1_clean`** | + Safe masking of `ignored regions` (40.9% of train) & `<4px` noise filter | `0.4237` | `0.2502` | `0.5247` | `0.4398` (`+1.39%`) | `0.6042` (`+2.35%`) |
-| **`v2_synth`** | + 1,600 targeted synthetic frames (`11,193` small `truck/van/bus/car` pasted from `train` only) | `0.4239` | `0.2514` | `0.5353` | **`0.4460`** (`+2.01%`) | **`0.6125`** (`+3.18%`) |
+| Version | Method / Data Change | Size | `mAP@50` | `mAP@50:95` | `Precision` | `Recall <32px` (unseen seqs) | **`Vehicles <32px` Recall** |
+|---|---|---:|---:|---:|---:|---:|---:|
+| *`zero-shot` (COCO)* | *Pretrained `yolo11n.pt`, no fine-tuning (`car/truck/bus` only)* | `5.28 MB` | - | - | - | - | *`0.2230` (`truck: 3.1%`)* |
+| **`v0_raw`** | Naive VisDrone -> YOLO conversion | `5.28 MB` | `0.4270` | `0.2528` | `0.5396` | `0.4259` | `0.5807` |
+| **`v1_clean`** | + Safe masking of `ignored regions` (40.9% of train) & `<4px` noise filter | `5.28 MB` | `0.4237` | `0.2502` | `0.5247` | `0.4398` (`+1.39%`) | `0.6042` (`+2.35%`) |
+| **`v2_synth`** | + 1,600 train-only synthetic frames (`11,193` small `truck/van/bus/car`) | `5.28 MB` | `0.4239` | `0.2514` | `0.5353` | `0.4460` (`+2.01%`) | **`0.6125`** (`+3.18%`) |
+| *`teacher_11s`* | *`YOLO11s` teacher trained on `v2_synth` (40 ep, capacity ceiling)* | *`18.32 MB`* | *`0.4955`* | *`0.3005`* | *`0.6008`* | *`0.5338`* | *`0.6887`* |
+| **`v3_distill_11n`** | `YOLO11s -> YOLO11n` CWD (`P3=0.50`) + Foreground-Masked Logit KD (`07_distill_train.py`) | **`5.28 MB`** | `0.4219` | `0.2503` | **`0.5481`** (`+1.28%`) | **`0.4477`** (`+2.18%` vs v0) | `0.6099` (`truck AP +0.31%`) |
 
-### Edge Export & Quantization (`v2_synth`, `1024×1024`, Apple M5 CPU)
+### Edge Export, INT8 Quantization & C++17 ONNX Runtime (`v2_synth`, `1024x1024`, Apple Silicon CPU)
 
-| Format | Model Size | CPU Latency | CPU FPS | Speedup | `mAP@50` | `mAP@50:95` |
+Built a zero-dependency C++17 ONNX Runtime engine ([`cpp_inference/uav_infer.cpp`](cpp_inference/uav_infer.cpp)) with pure C++ bilinear letterbox (`3.75 ms`), single-pass decode + class-aware NMS, and verified numerical parity against Python ONNX Runtime (40 runs, identical input tensor: FP32 `84/84` bit-exact dets `max_box_diff=0.0001 px`; INT8 IoU-matched `max_box_diff=0.0000 px`). See [`MODEL_CARD.md`](MODEL_CARD.md) for full parity & deployment contracts.
+
+| Runtime & Format | Model Size | Inference Mean / p95 | Decode + NMS | End-to-End (Infer + NMS) | E2E FPS | `mAP@50` |
 |---|---:|---:|---:|---:|---:|---:|
-| **`PyTorch FP32`** (`best.pt`) | `5.28 MB` | `68.7 ms` | `14.6` | `1.00×` | `0.4240` | `0.2514` |
-| **`ONNX FP32`** (`best.onnx`) | `10.39 MB` | `44.8 ms` | `22.3` | **`1.53×`** | **`0.4256`** | **`0.2522`** |
-| **`ONNX INT8 Static PTQ`** (`best_int8.onnx`, 59 Detect-head decode nodes kept `FP32`) | **`3.35 MB`** (`3.1×` smaller) | **`38.0 ms`** | **`26.3`** | **`1.81×`** | `0.4038` (`-2.18%`) | `0.2339` |
+| **`PyTorch FP32`** (`best.pt`, Python) | `5.28 MB` | `68.7 ms` | - | - | `14.6` | `0.4240` |
+| **`Python ONNX Runtime FP32`** (`best.onnx`) | `10.39 MB` | `38.37 / 39.66 ms` | `13.05 ms` | `51.42 ms` | `19.45` | **`0.4256`** |
+| **`C++17 ONNX Runtime FP32`** (`uav_infer`) | `10.39 MB` | `58.71 / 61.29 ms` | **`0.105 ms`** (`124x` faster) | `58.82 ms` | `17.00` | `0.4256` |
+| **`Python ONNX Runtime INT8`** (`best_int8.onnx`, 59 Detect ops FP32) | **`3.35 MB`** | `28.34 / 30.72 ms` | `15.27 ms` | `43.61 ms` | `22.93` | `0.4038` (`-2.18%`) |
+| **`C++17 ONNX Runtime INT8`** (`uav_infer`) | **`3.35 MB`** (`3.1x` smaller) | `35.11 / 37.72 ms` | **`0.096 ms`** (`159x` faster) | **`35.21 ms`** | **`28.40`** | `0.4038` |
 
 ---
 
@@ -81,11 +89,12 @@ Notice Row 1 (dusk) and Row 2 (distant traffic queue): `v0_raw` stops detecting 
 - **Partial INT8 quantization (`QDQ`, per-channel, train-only 100-frame calibration, 59 `Detect` box-decoding nodes kept `FP32`)** cut model size `3.1×` (`10.39 → 3.35 MB`) and accelerated CPU inference **`1.81×`** (`68.7 → 38.0 ms`) with only `-2.18%` `mAP@50` drop.
 
 ### What didn't improve (and why)
-- **Overall `mAP@50` stayed flat (`0.427 → 0.424`)**: two real causes — (1) `val` retains `1,378` unmasked `ignored regions` across `62%` of frames plus unlabeled vehicles, so higher distant recall is penalized as lower `Precision` on `val`; (2) naive random placement without road/ground segmentation occasionally places vehicles on non-drivable surfaces (visible in `03_synthetic_samples.png`), and downscaling `bus` to `14–34 px` caused `-1.8%` AP drop on `bus`.
+- **Overall `mAP@50` stayed flat (`0.427 -> 0.424`)**: two real causes: (1) `val` retains `1,378` unmasked `ignored regions` across `62%` of frames plus unlabeled vehicles, so higher distant recall is penalized as lower `Precision` on `val`; (2) naive random placement without road/ground segmentation occasionally places vehicles on non-drivable surfaces (visible in `03_synthetic_samples.png`), and downscaling `bus` to `14-34 px` caused `-1.8%` AP drop on `bus`.
+- **40-epoch CWD + Logit KD (`v3_distill_11n`) raised Precision (`+1.28%`, `0.5353 -> 0.5481`) and unseen-seq `<32px` recall (`44.77%`), but did not lift `mAP@50` (`0.4219` vs `0.4239`)** despite `teacher_11s` reaching `0.4955 mAP@50` (`+7.16%`). Two concrete reasons: (1) keeping constant KD loss active through the final 10 `close_mosaic` fine-tuning epochs regularizes class confidence (higher precision) while competing with hard-label box convergence; (2) `YOLO11n`'s 64-channel P3 neck hits a capacity bottleneck at `1024px` over 40 epochs (CWD papers schedule 100-150 epochs with cosine KD decay to `0`).
 
 ### Concrete next iterations
-1. **Road/ground-mask constrained placement + class-specific scale ranges** (keep `bus` `>=28 px`, paste only on drivable surfaces).
-2. **Knowledge distillation (`YOLO11m` teacher → `YOLO11n` student)** + **QAT (Quantization-Aware Training)** to recover the `-2.18%` INT8 PTQ drop without increasing edge latency.
+1. **Cosine KD decay + longer schedule (100 ep) + QAT** to convert the `teacher_11s` (`0.4955 mAP@50`) gap into `YOLO11n` INT8 accuracy without growing edge latency.
+2. **Road/ground-mask constrained placement + class-specific scale ranges** (keep `bus` `>=28 px`, paste only on drivable surfaces).
 3. **SAHI / tiled inference** at high altitudes (`>150 m`) where targets fall below `12 px`.
 
 ---

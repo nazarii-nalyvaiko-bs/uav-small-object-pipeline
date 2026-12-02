@@ -19,13 +19,15 @@
 
 | Variant | Weights | `mAP@50` | `mAP@50:95` | `Precision` | `Unseen-Seq <32px Recall` | `Vehicles <32px Recall` |
 |---|---:|---:|---:|---:|---:|---:|
-| Zero-shot COCO `YOLO11n` | `5.28 MB` | — | — | — | — | `22.30%` |
+| Zero-shot COCO `YOLO11n` | `5.28 MB` | - | - | - | - | `22.30%` |
 | `v0_raw` (naive VisDrone) | `5.28 MB` | `0.4270` | `0.2528` | `0.5396` | `42.59%` | `58.07%` |
 | `v1_clean` (+ ignored masking) | `5.28 MB` | `0.4237` | `0.2502` | `0.5247` | `43.98%` | `60.42%` |
-| `v2_synth` (+ train-only synthetic) | `5.28 MB` | `0.4239` | `0.2514` | `0.5353` | `44.60%` | `61.25%` |
-| `v2_synth` ONNX INT8 Static PTQ | `3.35 MB` | `0.4038` | `0.2339` | — | — | — |
+| `v2_synth` (+ train-only synthetic) | `5.28 MB` | `0.4239` | `0.2514` | `0.5353` | `44.60%` | **`61.25%`** |
+| `teacher_11s` (`YOLO11s` teacher ceiling) | `18.32 MB` | **`0.4955`** | **`0.3005`** | **`0.6008`** | **`53.38%`** | **`68.87%`** |
+| `v3_distill_11n` (`11s -> 11n` CWD + Logit KD) | `5.28 MB` | `0.4219` | `0.2503` | **`0.5481`** | **`44.77%`** | `60.99%` |
+| `v2_synth` ONNX INT8 Static PTQ | `3.35 MB` | `0.4038` | `0.2339` | - | - | - |
 
-*(Updated with `teacher_11s` and `v3_distill_11n` CWD + Logit KD metrics upon completion of distillation benchmark.)*
+**Controlled KD Ablation Note:** Online CWD (`P3=0.50, P4=0.30, P5=0.20`, `cwd_weight=10.0`) + Foreground-Masked Logit KD (`logit_weight=1.0`) over 40 epochs raised `YOLO11n` `Precision` by **`+1.28%`** (`0.5353 -> 0.5481`, highest among all `5.28 MB` runs) and `Unseen-Seq <32px Recall` to a new best (`44.77%`, `+2.18%` over `v0_raw`), while `mAP@50` remained flat (`0.4219` vs `0.4239`) despite the `+7.16%` teacher ceiling. Root cause: constant KD loss during the final 10 `close_mosaic` epochs acts as a regularizer rather than allowing final box-loss convergence, and `YOLO11n`'s 64-channel P3 neck hits a capacity ceiling at `1024px`. `v2_synth` remains the default edge checkpoint while `v3_distill_11n` is preferred when lower false-alarm rate (`+1.28%` precision) is prioritized.
 
 ## 4. Edge Quantization & C++17 ONNX Runtime Verification (Apple Silicon CPU, `1024×1024`, 40 runs)
 - **Quantization Policy:** Static INT8 PTQ (`QDQ`, `QUInt8` activations, `QInt8` per-channel weights, `MinMax` calibration on `100` train-only frames). All `59` non-Conv Detect-head box/DFL decoding ops (`model.23`) are pinned to `FP32` to prevent catastrophic `<32px` localization collapse.
