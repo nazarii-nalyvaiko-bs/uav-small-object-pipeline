@@ -14,3 +14,4 @@ runs/
 # Auto-generated local YAML configs & internal sprint tracker
 configs/visdrone_*.yaml
 SPRINT_PLAN.md
+cpp_inference/uav_infer
